@@ -17,7 +17,8 @@ def machine(available=12.0, swap_room=50.0, disk=100.0, procs=(), **more):
 
 def job(number, mem=2.0, cores=2.0, state=QUEUED, now=0.0, **more):
     more.setdefault("submitted", NOW - 5)
-    return Job(command="x", cwd="/", name=f"job{number}", key="k", supervisor=1, supervisor_start="",
+    more.setdefault("key", "k")
+    return Job(command="x", cwd="/", name=f"job{number}", supervisor=1, supervisor_start="",
                mem=int(mem * GB), cores=cores, source="", id=number, state=state, mem_now=int(now * GB), **more)
 
 
@@ -105,6 +106,28 @@ class Admission(unittest.TestCase):
     def test_room_held_for_an_app_is_respected(self):
         hold = job(1, 6, 0, RUNNING, now=1, app="RobloxStudio")
         self.assertEqual(ids(decide(machine(10), [hold, job(2, 2), job(3, 2)]).start), [2])
+
+    def test_opening_an_app_never_waits(self):
+        busy = [job(1, 6, 8, RUNNING, now=6), job(2, 4, 0, app="Blender")]
+        self.assertEqual(ids(decide(machine(0.5, pressure=CRITICAL), busy).start), [2])
+        # and jobs that come later leave room for it
+        self.assertEqual(ids(decide(machine(7), [job(2, 4, 0, app="Blender"), job(3, 1), job(4, 3)]).start), [2, 3])
+
+    def test_a_different_job_does_not_wait_for_a_long_one_to_end(self):
+        render = job(1, 5, 8, RUNNING, now=5, active_seconds=60.0, core_seconds=480.0, cores_now=8.0, key="render")
+        check = job(2, 1.5, 8, submitted=NOW - 30)
+        self.assertEqual(ids(decide(machine(2.4, pressure=TIGHT), [render, check]).start), [2])
+        # but not another of the same batch, nor a third job, nor one that has no room at all
+        check.key = "render"
+        self.assertEqual(decide(machine(2.4, pressure=TIGHT), [render, check]).start, [])
+        check.key = "check"
+        third = job(3, 1.5, 8, submitted=NOW - 30, key="other")
+        self.assertEqual(ids(decide(machine(12), [render, check, third]).start), [2])
+        self.assertEqual(decide(machine(1, pressure=TIGHT), [render, check]).start, [])
+
+    def test_room_held_for_an_app_shrinks_to_what_it_uses(self):
+        hold = job(1, 6, 0, RUNNING, now=1, app="Blender", mem_peak=GB, active_seconds=700.0)
+        self.assertEqual(ids(decide(machine(6), [hold, job(2, 3)]).start), [2])
 
 
 class Guard(unittest.TestCase):

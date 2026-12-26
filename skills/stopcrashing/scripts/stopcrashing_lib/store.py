@@ -7,9 +7,10 @@ or change it, and every change happens inside a transaction.
 import json
 import os
 import sqlite3
+import tempfile
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -45,6 +46,7 @@ class Job:
     after: List[int] = field(default_factory=list)
     retries: int = 0
     app: str = ""  # a desktop app this job holds room for; it is never paused or stopped
+    app_seen: float = 0.0  # when that app was last open
     log: str = ""
     waiting_for: str = ""
     # Filled in while it runs
@@ -77,6 +79,16 @@ def home() -> Path:
     return Path(os.environ.get("STOPCRASHING_HOME") or Path.home() / ".stopcrashing")
 
 
+def fallback_home() -> Path:
+    return Path(tempfile.gettempdir()) / f"stopcrashing-{os.getuid()}"
+
+
+def load_job(text: str) -> Job:
+    """Ignores fields written by a newer version."""
+    known = {f.name for f in fields(Job)}
+    return Job(**{k: v for k, v in json.loads(text).items() if k in known})
+
+
 SCHEMA = """
 create table if not exists jobs (id integer primary key autoincrement, finished integer, data text);
 create index if not exists jobs_finished on jobs (finished);
@@ -90,11 +102,33 @@ create table if not exists meta (key text primary key, value text);
 
 class Store:
     def __init__(self) -> None:
-        self.dir = home()
+        try:
+            self._open(home())
+        except sqlite3.OperationalError as error:
+            if "locked" in str(error):
+                raise
+            self._open(fallback_home())
+        except OSError:
+            # A sandbox may only allow writing to the temp folder. Jobs there still get
+            # scheduled, just without seeing the ones in the usual place.
+            self._open(fallback_home())
+
+    def _open(self, folder: Path) -> None:
+        self.dir = folder
         # Commands and logs can contain private things, so keep them to this user.
         self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         (self.dir / "logs").mkdir(mode=0o700, exist_ok=True)
         path = self.dir / "state.db"
+        try:
+            self._connect(path)
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:
+            # Damaged, most likely by a crash. Set it aside; only the history is lost.
+            path.replace(path.with_suffix(".damaged"))
+            self._connect(path)
+
+    def _connect(self, path: Path) -> None:
         self.db = sqlite3.connect(str(path), timeout=60, isolation_level=None)
         os.chmod(path, 0o600)
         self.db.execute("pragma synchronous = normal")
@@ -128,15 +162,15 @@ class Store:
 
     def get(self, job_id: int) -> Optional[Job]:
         row = self.db.execute("select data from jobs where id = ?", (job_id,)).fetchone()
-        return Job(**json.loads(row[0])) if row else None
+        return load_job(row[0]) if row else None
 
     def open_jobs(self) -> List[Job]:
         rows = self.db.execute("select data from jobs where finished = 0 order by id")
-        return [Job(**json.loads(row[0])) for row in rows]
+        return [load_job(row[0]) for row in rows]
 
     def recent(self, count: int) -> List[Job]:
         rows = self.db.execute("select data from jobs where finished = 1 order by id desc limit ?", (count,))
-        return [Job(**json.loads(row[0])) for row in rows]
+        return [load_job(row[0]) for row in rows]
 
     def get_meta(self, key: str, default: Any = None) -> Any:
         row = self.db.execute("select value from meta where key = ?", (key,)).fetchone()
@@ -155,6 +189,11 @@ class Store:
             "select max(mem), max(cores), avg(seconds), count(*) from "
             "(select * from usage where key = ? order by time desc limit 5)", (key,)).fetchone()
         return dict(mem=row[0], cores=row[1], seconds=row[2], runs=row[3]) if row[3] else None
+
+    def known_small(self, command: str, cwd: str) -> bool:
+        """True if this exact command has only ever been quick and light here."""
+        runs = [j for j in self.recent(KEEP_JOBS) if j.command == command and j.cwd == cwd and j.state == DONE][:5]
+        return len(runs) >= 2 and all(j.mem_peak < 512 * 1024 ** 2 and j.ended - j.started < 20 for j in runs)
 
     def learn(self, job: Job) -> bool:
         """Replace a job's estimate with what earlier runs measured."""

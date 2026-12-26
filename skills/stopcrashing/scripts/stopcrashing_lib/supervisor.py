@@ -5,6 +5,7 @@ command, and records how it went. While it waits it also takes its share of
 running the scheduler, so nothing else has to be installed or left running.
 """
 
+import ctypes
 import os
 import resource
 import signal
@@ -26,6 +27,10 @@ EXIT_CANCELLED = 130
 # Tools that read these will keep to the cores they were given.
 CORE_SETTINGS = ("CARGO_BUILD_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "GOMAXPROCS", "OMP_NUM_THREADS",
                  "RAYON_NUM_THREADS")
+
+
+IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_UTILITY = 0, 0, 4
+_set_disk_priority = ctypes.CDLL(None).setiopolicy_np if machine.IS_MAC else None
 
 
 def say(message: str) -> None:
@@ -121,6 +126,14 @@ def _cancel(store: Store, job_id: int) -> None:
             store.save(job)
 
 
+def _step_aside(niceness: int) -> None:
+    """Runs in the job just before it starts. Its children inherit both settings."""
+    os.nice(niceness)
+    if _set_disk_priority:
+        # On macOS nice does not cover the disk. UTILITY gives way to anything in the foreground.
+        _set_disk_priority(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_UTILITY)
+
+
 def _launch(argv: List[str], job: Job, store: Store, limit_cores: int, log: Optional[str]) -> subprocess.Popen:
     niceness = int(read_config(store).get("nice", 10))
     env = {**os.environ, "STOPCRASHING_JOB": str(job.id)}
@@ -132,7 +145,7 @@ def _launch(argv: List[str], job: Job, store: Store, limit_cores: int, log: Opti
             argv, env=env, stdin=subprocess.DEVNULL if log else None,
             stdout=out, stderr=subprocess.STDOUT if log else None,
             start_new_session=True,  # gives the job its own process group
-            preexec_fn=lambda: os.nice(niceness) and None,
+            preexec_fn=lambda: _step_aside(niceness),
         )
     finally:
         if out:

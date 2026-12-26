@@ -17,7 +17,7 @@ from .machine import GB, Sample
 from .scheduler import gb
 from .store import ACTIVE, DONE, PAUSED, QUEUED, RUNNING, STARTING, Job, Store
 from .supervisor import EXIT_STOPPED, detach, say, supervise
-from .workloads import ALL, DESKTOP_APPS, match_argv
+from .workloads import ALL, desktop_app, match_argv
 
 HOLD_START_LIMIT = 540  # below the 10 minutes Claude's shell allows
 
@@ -103,7 +103,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("app", help='for example "Roblox Studio"')
     sub.add_argument("--mem", type=float, metavar="GB", help="the most memory you expect it to reach")
     sub.add_argument("--gpu", action="store_true", help="also keep GPU jobs from running meanwhile")
-    sub.add_argument("--minutes", type=float, default=120, help="give the room back after this long")
+    sub.add_argument("--minutes", type=float, default=720, help="give the room back after this long, even if the app is still open")
     sub = add("release", release, "give back the room held for an app")
     sub.add_argument("app")
 
@@ -440,7 +440,7 @@ def priority(store: Store, options: argparse.Namespace) -> int:
 
 def hold(store: Store, options: argparse.Namespace) -> int:
     """A hold is a job that only sleeps. The scheduler counts the app's memory toward it."""
-    known = DESKTOP_APPS.get(options.app.lower())
+    known = desktop_app(options.app)
     pattern = known.app if known else options.app
     existing = _find_hold(store, pattern)
     if existing:
@@ -475,7 +475,7 @@ def _find_hold(store: Store, pattern: str) -> Optional[Job]:
 
 
 def release(store: Store, options: argparse.Namespace) -> int:
-    known = DESKTOP_APPS.get(options.app.lower())
+    known = desktop_app(options.app)
     job = _find_hold(store, known.app if known else options.app)
     if not job:
         print(f"nothing is held for {options.app}")

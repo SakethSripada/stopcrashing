@@ -29,6 +29,9 @@ KILL_AFTER = 10.0
 JUMP_LIMIT = 600.0  # how long smaller jobs may keep going ahead of one that does not fit
 MAX_PAUSES = 3
 CPU_WINDOW = 0.8  # seconds between two readings for CPU use to mean anything
+OVERLAP_AFTER = 20.0  # how long a job waits before it may squeeze in beside a single long one
+APP_SETTLED = 600.0  # after this long, an app's real size says more than the guess
+APP_GONE = 120.0  # an app closed for this long gets no more room held for it
 NO_SWAP = 2 * GB  # with less room than this to swap, running out is sudden
 
 
@@ -72,6 +75,8 @@ def gb(size: float) -> str:
 
 def budget(job: Job, total: int) -> int:
     """Memory to set aside for a job. One that has only just started on a guess gets extra."""
+    if job.app and job.active_seconds >= APP_SETTLED:
+        return min(job.mem, int(job.mem_peak * 1.25))
     if job.measured or job.app or job.active_seconds >= PROVEN_AFTER:
         return job.mem
     return max(job.mem, total // 4)
@@ -98,6 +103,10 @@ def plan(sample: Sample, jobs: List[Job], limits: Limits, now: float,
     calm_since: when the machine last stopped being critical
     """
     result = Plan()
+    # The person comes first. Room for an app they or Claude are opening is granted at
+    # once, and the jobs work around it.
+    result.start += [j for j in jobs if j.state == QUEUED and j.app]
+    jobs = [j for j in jobs if j not in result.start]
     active = [j for j in jobs if j.state in ACTIVE and not j.stop_reason]
     running = [j for j in active if j.state in (STARTING, RUNNING) and not j.app]
     held = [j for j in active if j.state == PAUSED and j.paused_by != "user"]
@@ -111,7 +120,7 @@ def plan(sample: Sample, jobs: List[Job], limits: Limits, now: float,
                 result.waiting[job.id] = reason
         return result
 
-    spoken_for = sum(still_to_come(j, sample.total) for j in active if j.paused_by != "user")
+    spoken_for = sum(still_to_come(j, sample.total) for j in active + result.start if j.paused_by != "user")
     headroom = sample.available - limits.reserve - spoken_for
 
     # Paused work goes first: it is part done and already holds memory.
@@ -173,6 +182,9 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
     others = max(0.0, sum(p.cores for p in sample.procs.values()) - ours - 1)
     cores_free = limits.cores - others - sum(cores_in_use(j, now) for j in active)
     alone = not running
+    # Behind one long job, a different kind of job should not wait for the end of it.
+    # Two at once is safe on CPU, since they only share it, and may dip into the reserve.
+    long_one = running[0] if len(running) == 1 and running[0].active_seconds >= OVERLAP_AFTER else None
 
     queue = sorted((j for j in jobs if j.state == QUEUED), key=lambda j: (-j.priority, j.id))
     for job in queue:
@@ -191,12 +203,16 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
 
         blocker = ""
         cores = min(job.cores, limits.cores)
+        squeeze = (long_one is not None and long_one.key != job.key and now - job.submitted >= OVERLAP_AFTER
+                   and sample.problem in ("", "memory") and job.mem <= headroom + limits.reserve)
         if sample.problem == "disk":
             blocker = f"disk space, only {gb(sample.disk_free)} is free"
         elif job.gpu and len(gpu_users) >= limits.gpu_slots:
             blocker = f"the GPU (job {gpu_users[0]})"
         elif alone:
             blocker = _too_big_alone(sample, job, headroom, limits)
+        elif squeeze:
+            long_one = None
         elif sample.level != OK and not (sample.problem == "memory" and job.measured and job.mem <= headroom):
             blocker = f"other jobs, the machine is tight on {sample.problem} so they go one at a time"
         elif job.mem > headroom:
@@ -218,8 +234,7 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
         if job.gpu:
             gpu_users.append(job.id)
         locks.update({lock: job.id for lock in job.locks})
-        if not job.app:
-            alone = False
+        alone = False
 
 
 def _too_big_alone(sample: Sample, job: Job, headroom: float, limits: Limits) -> str:
@@ -350,6 +365,12 @@ def _update(store: Store, sample: Sample, jobs: List[Job], now: float, signals: 
         if job.state == RUNNING:
             job.active_seconds += elapsed
             job.core_seconds += job.cores_now * elapsed
+
+        if job.app and not job.stop_reason:
+            if counted or not job.app_seen:
+                job.app_seen = now
+            elif now - job.app_seen > APP_GONE:
+                request_stop(job, "app closed", now)
 
         if job.stop_reason:
             hard = now - job.stop_at > KILL_AFTER
