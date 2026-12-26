@@ -15,7 +15,9 @@ In Claude Code:
 
 It needs Python 3.8 or newer and nothing else. It runs on macOS and Linux. Windows is not supported yet.
 
-The plugin includes a hook that catches heavy commands Claude tries to run directly and sends them to the queue. If you only want the skill, copy `skills/stopcrashing` into `~/.claude/skills/`. Claude will then use it when it thinks to, but nothing enforces it.
+That is all there is to set up. You keep asking Claude for things as usual.
+
+The plugin includes a hook that catches heavy commands Claude tries to run directly and sends them to the queue. It knows about 150 command-line tools and 40 desktop apps, and adds about 4 ms to other commands. If you only want the skill, copy `skills/stopcrashing` into `~/.claude/skills/`. Claude will then use it when it thinks to, but nothing enforces it.
 
 ## What it does
 
@@ -28,7 +30,17 @@ Claude puts `stopcrashing run --` in front of a heavy command. The job starts wh
 - **It watches disk space, and heat on a Mac.** macOS swaps to your disk, so a full disk can crash a Mac that is low on memory.
 - **Every Claude session shares the queue.** Five sessions in five projects still take turns.
 
-It never pauses or closes apps you opened. If Chrome is holding the memory a job needs, Claude tells you.
+## Staying out of your way
+
+- Jobs run at low CPU priority, and on a Mac at low disk priority, so your apps go first.
+- Some memory is always kept free for you.
+- It never delays, pauses or closes your apps. Opening Blender or Roblox Studio is instant, and the jobs work around it.
+- A quick job does not sit behind an hour-long render if there is any room for both.
+- Commands that have proved small in a project skip the queue.
+- There is no background service. When no jobs are running, nothing is running.
+- If its own files are damaged or cannot be written, it recovers or gets out of the way.
+
+If you approve commands by hand, Claude Code will ask about `stopcrashing run -- npm test` even if you already allowed `npm test`, because it is a different command. The skill does not approve itself, since that would let any command through. Choosing "don't ask again" on the ones you use settles it.
 
 ## Does it work
 
@@ -77,6 +89,7 @@ No tool can promise your computer will never crash. This one goes after the usua
 
 - Apps you run yourself. It leaves room for them and works around them, but cannot stop them from using everything.
 - Heavy commands it does not recognize, such as a custom script that calls Blender. The skill tells Claude to queue these too, but the hook only catches tools it knows.
+- The first run of something unusually large. Until it has been measured, the estimate is a guess, and the guard has to catch it.
 - Work inside Docker on a Mac. It decides when a build starts, but cannot pause it inside Docker's virtual machine.
 - GPU memory. It runs one GPU job at a time and does not measure how much each one uses.
 - Bad drivers, failing hardware and macOS bugs.
@@ -100,7 +113,7 @@ Job commands, logs and measurements stay in `~/.stopcrashing` on your computer. 
 
 ## Contributing
 
-To add a tool, put it in [`workloads.py`](skills/stopcrashing/scripts/stopcrashing_lib/workloads.py) with a line in `tests/test_workloads.py`. The scheduling rules are all in `plan()` in [`scheduler.py`](skills/stopcrashing/scripts/stopcrashing_lib/scheduler.py).
+To add a tool, put it in [`workloads.py`](skills/stopcrashing/scripts/stopcrashing_lib/workloads.py) with a line in `tests/test_workloads.py`, and add its name to `heavy-words.txt`. Notes on making a tool lighter go in [`references`](skills/stopcrashing/references). The scheduling rules are all in `plan()` in [`scheduler.py`](skills/stopcrashing/scripts/stopcrashing_lib/scheduler.py).
 
 ```bash
 python3 -m unittest discover -s tests
