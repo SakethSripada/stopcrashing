@@ -1,0 +1,10 @@
+{
+  "name": "stopcrashing",
+  "version": "0.1.0",
+  "description": "Lets Claude run renders, builds and other heavy jobs side by side without running your computer out of memory",
+  "author": { "name": "Saketh Sripada" },
+  "homepage": "https://github.com/SakethSripada/stopcrashing",
+  "repository": "https://github.com/SakethSripada/stopcrashing",
+  "license": "MIT",
+  "keywords": ["memory", "queue", "scheduler", "ffmpeg", "blender", "xcode", "builds"]
+}

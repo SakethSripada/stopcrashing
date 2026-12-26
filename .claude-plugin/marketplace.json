@@ -1,0 +1,12 @@
+{
+  "name": "stopcrashing",
+  "owner": { "name": "Saketh Sripada" },
+  "metadata": { "description": "The stopcrashing plugin for Claude Code" },
+  "plugins": [
+    {
+      "name": "stopcrashing",
+      "source": "./",
+      "description": "Lets Claude run renders, builds and other heavy jobs side by side without running your computer out of memory"
+    }
+  ]
+}
