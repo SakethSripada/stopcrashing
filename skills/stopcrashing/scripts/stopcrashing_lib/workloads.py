@@ -110,7 +110,7 @@ def _package_script(args: Args) -> Optional[Workload]:
         return match_argv(words[1:])
     script = words[0] if words else ""
     if re.search(r"(^|[:_-])(build|test|tests|e2e|bundle|dist|package|render|export|typecheck)($|[:_-])", script):
-        return Workload("package script", 2.5, ALL)
+        return Workload(f"{script} script", 2.0, ALL)
     return None
 
 
@@ -118,6 +118,13 @@ def _npx(args: Args) -> Optional[Workload]:
     while args and args[0].startswith("-"):
         args = args[2:] if args[0] in ("-p", "--package") else args[1:]
     return match_argv(args)
+
+
+def _after_options(args: Args) -> Args:
+    """Skip the options of a command such as `uv run --with x pytest`."""
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in ("--with", "--python", "-p", "--extra", "--group", "--env-file") else args[1:]
+    return args
 
 
 def _pytest(args: Args) -> Optional[Workload]:
@@ -131,6 +138,26 @@ def _python(args: Args) -> Optional[Workload]:
         rest = args[args.index("-m") + 1:]
         return match_argv(rest) if rest else None
     return None
+
+
+def _eas(args: Args) -> Optional[Workload]:
+    # Without --local, Expo builds on its own servers.
+    return Workload("EAS local build", 4.0, ALL) if "--local" in args else None
+
+
+def _notebook(args: Args) -> Optional[Workload]:
+    return Workload("notebook run", 3.0, 2) if "--execute" in args else None
+
+
+def _matlab(args: Args) -> Optional[Workload]:
+    return Workload("MATLAB", 4.0, 4) if _has(args, "-batch", "-r") else None
+
+
+def _flagged(name: str, mem: float, cores: float, *flags: str, gpu: bool = False) -> Callable[[Args], Optional[Workload]]:
+    """Heavy only when one of these options is given."""
+    def match(args: Args) -> Optional[Workload]:
+        return Workload(name, mem, cores, gpu) if any(a.split("=")[0] in flags for a in args) else None
+    return match
 
 
 def _ollama(args: Args) -> Optional[Workload]:
@@ -151,20 +178,64 @@ def _simctl(args: Args) -> Optional[Workload]:
     return Workload("iOS Simulator", 3.0, 2, app="Simulator") if args[:1] == ["boot"] else None
 
 
+def _app(name: str, mem: float, process: str = "", gpu: bool = False) -> Workload:
+    return Workload(name, mem, 2, gpu, process or name)
+
+
+# Keyed by how people and `open -a` name them. Version numbers and years are ignored.
 DESKTOP_APPS = {
-    "robloxstudio": Workload("Roblox Studio", 4.0, 2, gpu=True, app="RobloxStudio"),
-    "roblox studio": Workload("Roblox Studio", 4.0, 2, gpu=True, app="RobloxStudio"),
-    "blender": Workload("Blender", 4.0, 2, gpu=True, app="Blender"),
-    "unity": Workload("Unity", 5.0, 3, gpu=True, app="Unity"),
-    "unity hub": Workload("Unity", 5.0, 3, gpu=True, app="Unity"),
-    "unrealeditor": Workload("Unreal Editor", 10.0, 4, gpu=True, app="UnrealEditor"),
-    "xcode": Workload("Xcode", 3.0, 2, app="Xcode"),
-    "android studio": Workload("Android Studio", 4.0, 2, app="Android Studio"),
-    "simulator": Workload("iOS Simulator", 3.0, 2, app="Simulator"),
-    "docker": Workload("Docker Desktop", 4.0, 2, app="Docker"),
-    "final cut pro": Workload("Final Cut Pro", 5.0, 3, gpu=True, app="Final Cut Pro"),
-    "davinci resolve": Workload("DaVinci Resolve", 6.0, 3, gpu=True, app="DaVinci Resolve"),
+    # Games and 3D
+    "robloxstudio": _app("Roblox Studio", 4.0, "RobloxStudio", True),
+    "roblox studio": _app("Roblox Studio", 4.0, "RobloxStudio", True),
+    "blender": _app("Blender", 4.0, gpu=True),
+    "unity": _app("Unity", 5.0, gpu=True),
+    "unity hub": _app("Unity", 5.0, gpu=True),
+    "unrealeditor": _app("Unreal Editor", 10.0, "UnrealEditor", True),
+    "unreal editor": _app("Unreal Editor", 10.0, "UnrealEditor", True),
+    "godot": _app("Godot", 2.0, gpu=True),
+    "maya": _app("Maya", 5.0, gpu=True),
+    "cinema 4d": _app("Cinema 4D", 5.0, gpu=True),
+    "houdini": _app("Houdini", 6.0, gpu=True),
+    "zbrush": _app("ZBrush", 4.0),
+    # Video, photo and audio
+    "final cut pro": _app("Final Cut Pro", 5.0, gpu=True),
+    "davinci resolve": _app("DaVinci Resolve", 6.0, gpu=True),
+    "adobe premiere pro": _app("Adobe Premiere Pro", 6.0, gpu=True),
+    "adobe after effects": _app("Adobe After Effects", 8.0, "After Effects", True),
+    "adobe media encoder": _app("Adobe Media Encoder", 4.0, gpu=True),
+    "adobe photoshop": _app("Adobe Photoshop", 4.0, gpu=True),
+    "adobe illustrator": _app("Adobe Illustrator", 3.0),
+    "adobe lightroom classic": _app("Adobe Lightroom Classic", 4.0, gpu=True),
+    "motion": _app("Motion", 3.0, gpu=True),
+    "compressor": _app("Compressor", 3.0, gpu=True),
+    "logic pro": _app("Logic Pro", 3.0),
+    "ableton live": _app("Ableton Live", 3.0),
+    "obs": _app("OBS", 1.5, gpu=True),
+    # Development
+    "xcode": _app("Xcode", 3.0),
+    "simulator": _app("iOS Simulator", 3.0, "Simulator"),
+    "android studio": _app("Android Studio", 4.0),
+    "intellij idea": _app("IntelliJ IDEA", 3.0),
+    "pycharm": _app("PyCharm", 3.0),
+    "webstorm": _app("WebStorm", 3.0),
+    "rider": _app("Rider", 3.0),
+    "clion": _app("CLion", 3.0),
+    # Virtual machines and models
+    "docker": _app("Docker Desktop", 4.0, "com.docker"),
+    "docker desktop": _app("Docker Desktop", 4.0, "com.docker"),
+    "orbstack": _app("OrbStack", 3.0),
+    "parallels desktop": _app("Parallels Desktop", 6.0, "Parallels"),
+    "vmware fusion": _app("VMware Fusion", 6.0),
+    "utm": _app("UTM", 4.0),
+    "virtualbox": _app("VirtualBox", 4.0),
+    "lm studio": _app("LM Studio", 6.0, gpu=True),
 }
+
+
+def desktop_app(name: str) -> Optional[Workload]:
+    """Accepts "Blender", "Blender.app", "Blender 5.1" or a full path."""
+    name = re.sub(r"\.app/?$", "", os.path.basename(name.rstrip("/"))).lower()
+    return DESKTOP_APPS.get(name) or DESKTOP_APPS.get(re.sub(r"[\s-]*(cc |ce |v)?\d[\d.]*( suite| standard| pro)?$", "", name))
 
 
 def _open(args: Args) -> Optional[Workload]:
@@ -175,8 +246,7 @@ def _open(args: Args) -> Optional[Workload]:
             target = arg
         else:
             continue
-        name = os.path.basename(target.rstrip("/"))
-        return DESKTOP_APPS.get(re.sub(r"\.app$", "", name).lower())
+        return desktop_app(target)
     return None
 
 
@@ -187,70 +257,170 @@ def _always(name: str, mem: float, cores: float, gpu: bool = False) -> Callable[
 
 
 PROGRAMS = {
-    # Video, 3D and games
+    # Video and audio
     "ffmpeg": _ffmpeg,
     "handbrakecli": _always("HandBrake", 2.0, ALL),
+    "x264": _always("x264", 2.0, ALL),
+    "x265": _always("x265", 3.0, ALL),
+    "svtav1encapp": _always("SVT-AV1", 4.0, ALL),
+    "aomenc": _always("AV1 encode", 3.0, 4),
+    "rav1e": _always("AV1 encode", 3.0, 4),
+    "ab-av1": _always("AV1 encode", 4.0, ALL),
+    "av1an": _always("AV1 encode", 8.0, ALL),
+    "melt": _always("MLT render", 2.0, ALL),
     "aerender": _always("After Effects render", 8.0, ALL, True),
     "remotion": _subcommands("Remotion render", 4.0, "render", "bundle", "benchmark"),
+    "manim": _always("Manim render", 2.0, 2),
+    "auto-editor": _always("auto-editor", 2.0, ALL),
+    "demucs": _always("Demucs", 4.0, 4, True),
+    "realesrgan-ncnn-vulkan": _always("upscale", 3.0, 2, True),
+    # 3D, games and print
     "blender": _blender,
+    "hython": _always("Houdini", 5.0, ALL),
+    "hbatch": _always("Houdini", 5.0, ALL),
+    "husk": _always("Houdini render", 6.0, ALL),
+    "mantra": _always("Houdini render", 5.0, ALL),
+    "povray": _always("POV-Ray", 1.5, ALL),
+    "openscad": _flagged("OpenSCAD", 2.0, 1, "-o"),
+    "colmap": _subcommands("COLMAP", 6.0, "automatic_reconstructor", "feature_extractor", "exhaustive_matcher",
+                           "mapper", "patch_match_stereo", "stereo_fusion"),
+    "meshroom_batch": _always("Meshroom", 8.0, ALL, True),
     "unity": _unity,
     "unrealeditor": _always("Unreal Editor", 10.0, ALL, True),
     "unrealeditor-cmd": _always("Unreal build", 10.0, ALL),
+    "unrealbuildtool": _always("Unreal build", 10.0, ALL),
     "runuat.sh": _always("Unreal build", 10.0, ALL),
+    "runuat.command": _always("Unreal build", 10.0, ALL),
     "godot": _godot,
+    "godot4": _godot,
     # Native builds
     "xcodebuild": _xcodebuild,
     "swift": _subcommands("Swift build", 3.0, "build", "test", "run"),
-    "cargo": _subcommands("cargo", 3.0, "build", "b", "test", "t", "run", "r", "check", "c", "clippy", "bench", "install", "nextest", "doc"),
+    "cargo": _subcommands("cargo", 3.0, "build", "b", "test", "t", "run", "r", "check", "c", "clippy", "bench",
+                          "install", "nextest", "doc", "tauri", "llvm-cov", "zigbuild"),
+    "trunk": _subcommands("Trunk build", 2.0, "build"),
+    "wasm-pack": _subcommands("wasm-pack", 2.0, "build", "test"),
     "go": _subcommands("go build", 2.0, "build", "test", "install"),
+    "zig": _subcommands("Zig build", 2.0, "build"),
     "make": _make,
     "gmake": _make,
     "ninja": _make,
     "cmake": _cmake,
+    "ctest": _flagged("CTest (parallel)", 2.0, ALL, "-j", "--parallel"),
+    "meson": _subcommands("Meson build", 3.0, "compile", "test"),
+    "scons": _always("SCons", 3.0, ALL),
     "bazel": _subcommands("Bazel", 4.0, "build", "test", "run"),
+    "bazelisk": _subcommands("Bazel", 4.0, "build", "test", "run"),
+    "buck2": _subcommands("Buck2", 4.0, "build", "test", "run"),
     "gradle": _gradle,
     "gradlew": _gradle,
     "mvn": _always("Maven", 3.0, ALL),
+    "mvnw": _always("Maven", 3.0, ALL),
+    "sbt": _always("sbt", 3.0, ALL),
     "dotnet": _subcommands("dotnet build", 3.0, "build", "test", "publish"),
+    "msbuild": _always("MSBuild", 3.0, ALL),
+    "stack": _subcommands("Haskell build", 4.0, "build", "test", "install"),
+    "cabal": _subcommands("Haskell build", 4.0, "build", "test", "install"),
+    "nix-build": _always("Nix build", 4.0, ALL),
+    "nix": _subcommands("Nix build", 4.0, "build"),
+    "nixos-rebuild": _always("Nix build", 4.0, ALL),
+    # Mobile
     "flutter": _subcommands("Flutter build", 4.0, "build", "run", "test"),
     "fastlane": _always("fastlane", 4.0, ALL),
+    "expo": _subcommands("Expo build", 4.0, "run:ios", "run:android", "export"),
+    "eas": _eas,
+    "react-native": _subcommands("React Native build", 4.0, "run-ios", "run-android", "bundle", "build-ios", "build-android"),
+    "detox": _subcommands("Detox", 4.0, "build", "test"),
+    "simctl": _simctl,
+    "emulator": lambda args: Workload("Android emulator", 4.0, 2, app="qemu-system") if _has(args, "-avd") else None,
+    # Containers and virtual machines
     "docker": _docker,
+    "podman": _docker,
+    "nerdctl": _docker,
+    "docker-compose": lambda args: _docker(["compose", *args]),
+    "buildah": _subcommands("container build", 3.0, "build", "bud"),
+    "packer": _subcommands("Packer build", 4.0, "build"),
+    "act": _always("act", 4.0, 4),
+    "vagrant": _subcommands("virtual machine", 4.0, "up"),
+    "minikube": _subcommands("minikube", 4.0, "start"),
+    "colima": _subcommands("Colima", 3.0, "start"),
     # Web
     "npm": _package_script,
     "pnpm": _package_script,
     "yarn": _package_script,
     "bun": _package_script,
+    "deno": _subcommands("Deno", 2.0, "test", "bench", "compile"),
     "npx": _npx,
     "bunx": _npx,
+    "pnpx": _npx,
     "next": _subcommands("Next.js build", 3.0, "build"),
+    "nuxt": _subcommands("Nuxt build", 3.0, "build", "generate"),
+    "nuxi": _subcommands("Nuxt build", 3.0, "build", "generate"),
+    "astro": _subcommands("Astro build", 2.0, "build"),
+    "gatsby": _subcommands("Gatsby build", 3.0, "build"),
+    "remix": _subcommands("Remix build", 2.0, "vite:build", "build"),
+    "ng": _subcommands("Angular build", 3.0, "build", "test"),
+    "vue-cli-service": _subcommands("Vue build", 2.0, "build"),
+    "react-scripts": _subcommands("React build", 2.5, "build", "test"),
+    "storybook": _subcommands("Storybook build", 3.0, "build"),
     "vite": _subcommands("Vite build", 2.0, "build"),
     "webpack": _always("webpack", 2.0, 2),
+    "rspack": _subcommands("Rspack build", 2.0, "build"),
+    "parcel": _subcommands("Parcel build", 2.0, "build"),
     "turbo": _always("Turborepo", 4.0, ALL),
     "nx": _always("Nx", 4.0, ALL),
+    "lerna": _subcommands("Lerna", 4.0, "run"),
     "tsc": _always("tsc", 1.5, 2),
-    "jest": _always("Jest", 3.0, ALL),
-    "vitest": _always("Vitest", 3.0, ALL),
+    "electron-builder": _always("electron-builder", 2.0, ALL),
+    "electron-forge": _subcommands("Electron Forge", 2.0, "make", "package", "publish"),
+    "tauri": _subcommands("Tauri build", 3.0, "build"),
+    # Test runners
+    "jest": _always("Jest", 2.5, ALL),
+    "vitest": _always("Vitest", 2.5, ALL),
     "playwright": _subcommands("Playwright", 3.0, "test"),
     "cypress": _subcommands("Cypress", 3.0, "run"),
-    "electron-builder": _always("electron-builder", 2.0, ALL),
-    "expo": _subcommands("Expo build", 4.0, "run:ios", "run:android", "export"),
-    "eas": _subcommands("EAS build", 4.0, "build"),
-    # Python and models
+    "wdio": _always("WebdriverIO", 3.0, 4),
+    "karma": _subcommands("Karma", 2.0, "start"),
     "pytest": _pytest,
-    "uv": lambda args: match_argv(args[1:]) if args[:1] == ["run"] else None,
+    "py.test": _pytest,
+    "tox": _flagged("tox (parallel)", 2.5, ALL, "-p", "--parallel"),
+    "parallel_rspec": _always("RSpec (parallel)", 3.0, ALL),
+    "paratest": _always("ParaTest", 2.0, ALL),
+    "k6": _subcommands("k6 load test", 2.0, "run"),
+    # Python, data and documents
+    "uv": lambda args: match_argv(_after_options(args[1:])) if args[:1] == ["run"] else None,
+    "poetry": lambda args: match_argv(args[1:]) if args[:1] == ["run"] else None,
+    "pipenv": lambda args: match_argv(args[1:]) if args[:1] == ["run"] else None,
+    "jupyter": _notebook,
+    "papermill": _always("notebook run", 3.0, 2),
+    "snakemake": _always("Snakemake", 4.0, ALL),
+    "nextflow": _subcommands("Nextflow", 4.0, "run"),
+    "spark-submit": _always("Spark", 4.0, ALL),
+    "matlab": _matlab,
+    "ocrmypdf": _always("OCR", 2.0, ALL),
+    # Models
     "whisper": _always("Whisper", 4.0, 4, True),
     "whisperx": _always("Whisper", 4.0, 4, True),
     "whisper-cli": _always("Whisper", 3.0, 4, True),
+    "mlx_whisper": _always("Whisper", 3.0, 2, True),
+    "insanely-fast-whisper": _always("Whisper", 5.0, 2, True),
     "ollama": _ollama,
+    "lms": _subcommands("local model", 6.0, "load"),
     "llama-cli": _always("local model", 6.0, 2, True),
     "llama-server": _always("local model", 6.0, 2, True),
+    "llama-quantize": _always("model conversion", 6.0, ALL),
+    "vllm": _always("local model", 8.0, 2, True),
     "mlx_lm.generate": _always("local model", 6.0, 2, True),
+    "mlx_lm.server": _always("local model", 6.0, 2, True),
+    "mlx_lm.convert": _always("model conversion", 8.0, 2, True),
     "mlx_lm.lora": _always("model training", 8.0, 2, True),
     "torchrun": _always("model training", 8.0, 4, True),
-    # Desktop apps and devices
+    "torch.distributed.run": _always("model training", 8.0, 4, True),
+    "accelerate": _subcommands("model training", 8.0, "launch"),
+    "deepspeed": _always("model training", 8.0, 4, True),
+    "yolo": _always("YOLO", 4.0, 4, True),
+    # Opening desktop apps
     "open": _open,
-    "simctl": _simctl,
-    "emulator": lambda args: Workload("Android emulator", 4.0, 2, app="qemu-system") if _has(args, "-avd") else None,
 }
 
 PYTHON = re.compile(r"python[\d.]*$")
@@ -262,6 +432,8 @@ WRAPPERS = {
     "command": set(), "caffeinate": {"-t", "-w"}, "arch": set(), "xcrun": {"--sdk"},
     "taskpolicy": {"-c", "-t", "-l", "-p"}, "timeout": {"-s", "-k"}, "gtimeout": {"-s", "-k"},
     "xargs": {"-n", "-P", "-I", "-L", "-s", "-d", "-a"}, "stdbuf": {"-i", "-o", "-e"},
+    "parallel": {"-j", "--jobs", "-a", "--joblog", "--results"}, "ionice": {"-c", "-n"}, "systemd-inhibit": set(),
+    "dotenv": {"-e"}, "cross-env": set(),
 }
 
 
@@ -277,6 +449,8 @@ def match_argv(argv: Args) -> Optional[Workload]:
         return max((h.workload for h in found), key=lambda w: w.mem_gb, default=None)
     if PYTHON.match(program):
         return _python(argv[1:])
+    if program.startswith("qemu-system-"):
+        return Workload("virtual machine", 4.0, 2)
     rule = PROGRAMS.get(program)
     return rule(argv[1:]) if rule else None
 

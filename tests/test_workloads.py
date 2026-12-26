@@ -13,8 +13,8 @@ class FindHeavy(unittest.TestCase):
         cases = {
             "ffmpeg -i a.mov -c:v libx264 b.mp4": ["ffmpeg"],
             "ffmpeg -i a.mov -c:v h264_videotoolbox b.mp4": ["ffmpeg (hardware encoder)"],
-            "cd app && npm run build": ["package script"],
-            "pnpm --silent test:e2e": ["package script"],
+            "cd app && npm run build": ["build script"],
+            "pnpm --silent test:e2e": ["test:e2e script"],
             "npx --yes playwright test": ["Playwright"],
             "FOO=1 nice -n 5 cargo build --release 2>&1 | tail -5": ["cargo"],
             "/Applications/Blender.app/Contents/MacOS/Blender -b s.blend -a": ["Blender render"],
@@ -31,6 +31,15 @@ class FindHeavy(unittest.TestCase):
             'x="$(cargo build)"': ["cargo"],
             "ffmpeg -i a b.mp4 & blender -b s.blend -a & wait": ["ffmpeg", "Blender render"],
             "./gradlew \\\n  assembleDebug": ["Gradle"],
+            "parallel -j 4 ffmpeg -i {} {.}.mp4 ::: *.mov": ["ffmpeg"],
+            "uv run --with numpy pytest -n 8": ["pytest (parallel)"],
+            "eas build --local -p ios": ["EAS local build"],
+            "docker-compose up --build": ["docker build"],
+            "qemu-system-aarch64 -m 4G": ["virtual machine"],
+            "python -m torch.distributed.run train.py": ["model training"],
+            "jupyter nbconvert --to html --execute a.ipynb": ["notebook run"],
+            "open -a 'Adobe Premiere Pro 2026'": ["Adobe Premiere Pro"],
+            "open '/Applications/Ableton Live 12 Suite.app'": ["Ableton Live"],
         }
         for command, expected in cases.items():
             with self.subTest(command):
@@ -43,7 +52,8 @@ class FindHeavy(unittest.TestCase):
             "npm install", "npm run dev", "git commit -m 'cargo build && ffmpeg -i a b'",
             "grep -rn 'cargo build' .", "echo cargo build", "# cargo build", "pytest tests/test_a.py",
             "cat > notes.txt <<'EOF'\ncargo build\nffmpeg -i a b\nEOF", "docker ps", "open -a Safari",
-            "which ffmpeg blender", "cargo --version", "echo 'unbalanced",
+            "which ffmpeg blender", "cargo --version", "eas build -p ios", "docker compose up -d", "tox", "ollama list",
+            "jupyter lab", "go version", "nix develop", "echo 'unbalanced",
         ]:
             with self.subTest(command):
                 self.assertEqual(names(command), [])
