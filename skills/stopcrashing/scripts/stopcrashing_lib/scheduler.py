@@ -28,6 +28,7 @@ CALM_BEFORE_RESUME = 8.0
 KILL_AFTER = 10.0
 JUMP_LIMIT = 600.0  # how long smaller jobs may keep going ahead of one that does not fit
 MAX_PAUSES = 3
+CPU_WINDOW = 0.8  # seconds between two readings for CPU use to mean anything
 NO_SWAP = 2 * GB  # with less room than this to swap, running out is sudden
 
 
@@ -196,7 +197,7 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
             blocker = f"the GPU (job {gpu_users[0]})"
         elif alone:
             blocker = _too_big_alone(sample, job, headroom, limits)
-        elif sample.level != OK:
+        elif sample.level != OK and not (sample.problem == "memory" and job.measured and job.mem <= headroom):
             blocker = f"other jobs, the machine is tight on {sample.problem} so they go one at a time"
         elif job.mem > headroom:
             blocker = f"memory, it needs {gb(job.mem)} and {gb(max(0, headroom))} is spare"
@@ -253,7 +254,10 @@ def tick(store: Store) -> Optional[Sample]:
     with store.change():
         _look_ahead(sample, store.get_meta("available"))
         store.set_meta("available", [now, sample.available])
-        store.set_meta("cpu", {"time": now, "seconds": {p.pid: round(p.cpu_seconds, 2) for p in sample.procs.values()}})
+        history = store.get_meta("cpu", [])
+        if not history or now - history[-1]["time"] >= CPU_WINDOW:
+            latest = {"time": now, "seconds": {p.pid: round(p.cpu_seconds, 2) for p in sample.procs.values()}}
+            store.set_meta("cpu", history[-1:] + [latest])
         jobs = store.open_jobs()
         _update(store, sample, jobs, now, signals)
         jobs = [j for j in jobs if not j.finished]
@@ -280,12 +284,17 @@ def _look_ahead(sample: Sample, last: Optional[List[float]]) -> None:
 
 def observe(store: Store) -> Sample:
     """A reading with per-process CPU use, compared with the last one on record."""
-    before = store.get_meta("cpu")
-    if not before or not 0.2 < time.time() - before["time"] < 30:
+    recent = [r for r in store.get_meta("cpu", []) if CPU_WINDOW <= time.time() - r["time"] < 30]
+    if recent:
+        before = recent[-1]
+    else:
         first = machine.take_sample()
         before = {"time": first.time, "seconds": {str(p.pid): p.cpu_seconds for p in first.procs.values()}}
         time.sleep(0.3)
     sample = machine.take_sample()
+    if os.getpid() not in sample.procs:
+        # Acting on a missing process list would write off every job as lost.
+        raise machine.Unreadable("the process list came back incomplete")
     machine.measure_cores(sample, {int(k): v for k, v in before["seconds"].items()}, before["time"])
     return sample
 
@@ -318,7 +327,9 @@ def _update(store: Store, sample: Sample, jobs: List[Job], now: float, signals: 
     store.set_meta("updated", now)
     elapsed = min(5.0, max(0.0, now - previous))
     for job in jobs:
-        supervised = alive(sample, job.supervisor, job.supervisor_start)
+        # The reading may be older than the job, so ask again before believing something is gone.
+        supervised = alive(sample, job.supervisor, job.supervisor_start) or \
+            not machine.is_gone(job.supervisor, job.supervisor_start)
         if job.state in (QUEUED, STARTING):
             if not supervised:
                 job.state, job.ended = LOST, now
@@ -326,7 +337,7 @@ def _update(store: Store, sample: Sample, jobs: List[Job], now: float, signals: 
             continue
 
         procs = members(sample, job)
-        if not supervised and not alive(sample, job.pid, job.pid_start):
+        if not supervised and machine.is_gone(job.pid, job.pid_start):
             job.state, job.ended = LOST, now
             store.save(job)
             continue

@@ -19,6 +19,10 @@ IS_MAC = sys.platform == "darwin"
 OK, TIGHT, CRITICAL = "ok", "tight", "critical"
 
 
+class Unreadable(OSError):
+    """The system did not answer, which can happen when it is badly overloaded."""
+
+
 @dataclass
 class Proc:
     pid: int
@@ -137,6 +141,8 @@ def _mac_sample() -> Sample:
 
     names = ["hw.memsize", "kern.memorystatus_vm_pressure_level", "vm.swapusage"]
     values = output("sysctl", "-n", *names).splitlines()
+    if not pages or len(values) < 3:
+        raise Unreadable("macOS did not answer in time")
     total, os_level, swap = int(values[0]), int(values[1]), values[2]
     swap_mb = dict(re.findall(r"(\w+) = ([\d.]+)M", swap))
     swap_used = int(float(swap_mb.get("used", 0)) * 1024 ** 2)
@@ -264,6 +270,26 @@ def _linux_procs() -> Dict[int, Proc]:
     return procs
 
 
+def process_start(pid: int) -> str:
+    """The same start marker a Proc has, for a single process."""
+    if IS_MAC:
+        return " ".join(output("ps", "-o", "lstart=", "-p", str(pid)).split())
+    fields = read(f"/proc/{pid}/stat").rpartition(")")[2].split()
+    return fields[19] if len(fields) > 19 else ""
+
+
+def is_gone(pid: int, start: str) -> bool:
+    """Ask about one process directly. Says no when it cannot tell."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    now = process_start(pid)
+    return bool(now) and now != start
+
+
 # --- Processes -------------------------------------------------------------
 
 
@@ -274,7 +300,12 @@ def measure_cores(sample: Sample, before: Dict[int, float], before_time: float) 
         earlier = before.get(proc.pid, 0.0)
         # A pid that was not there before, or was reused, started from zero.
         used = proc.cpu_seconds - (earlier if earlier <= proc.cpu_seconds else 0.0)
-        proc.cores = min(used / elapsed, sample.cores)
+        proc.cores = used / elapsed
+    # Readings are not perfectly simultaneous, so the sum can come out above what exists.
+    excess = sum(p.cores for p in sample.procs.values()) / sample.cores
+    if excess > 1:
+        for proc in sample.procs.values():
+            proc.cores /= excess
 
 
 def family(procs: Dict[int, Proc], root: int) -> List[Proc]:

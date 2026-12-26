@@ -16,7 +16,7 @@ from . import machine, scheduler
 from .machine import GB, Sample
 from .scheduler import gb
 from .store import ACTIVE, DONE, PAUSED, QUEUED, RUNNING, STARTING, Job, Store
-from .supervisor import EXIT_STOPPED, detach, process_start, say, supervise
+from .supervisor import EXIT_STOPPED, detach, say, supervise
 from .workloads import ALL, DESKTOP_APPS, match_argv
 
 HOLD_START_LIMIT = 540  # below the 10 minutes Claude's shell allows
@@ -42,6 +42,8 @@ def main(args: Optional[List[str]] = None) -> int:
         return options.do(store, options)
     except KeyboardInterrupt:
         return 130
+    except machine.Unreadable as error:
+        sys.exit(f"stopcrashing: could not read the machine: {error}")
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
         return 0
@@ -138,7 +140,7 @@ def _submit(store: Store, job: Job, argv: List[str], cores: int) -> int:
     def work() -> None:
         os.close(reader)
         mine = Store()
-        job.supervisor, job.supervisor_start = os.getpid(), process_start(os.getpid())
+        job.supervisor, job.supervisor_start = os.getpid(), machine.process_start(os.getpid())
         with mine.change():
             mine.add(job)
             job.log = str(mine.dir / "logs" / f"{job.id}.log")
@@ -179,7 +181,7 @@ def _new_job(store: Store, options: argparse.Namespace) -> Job:
     asked = int((options.mem or 0) * GB)
     job = Job(
         command=shlex.join(argv), cwd=os.getcwd(), name=name, key=f"{name}:{os.getcwd()}",
-        submitted=time.time(), supervisor=os.getpid(), supervisor_start=process_start(os.getpid()),
+        submitted=time.time(), supervisor=os.getpid(), supervisor_start=machine.process_start(os.getpid()),
         mem=asked or int(mem), cores=min(options.cores or cores, machine_cores),
         source="as given" if asked else source, asked_mem=asked, asked_cores=options.cores or 0,
         gpu=options.gpu if options.gpu is not None else bool(guess and guess.gpu),

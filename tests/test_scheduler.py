@@ -88,6 +88,10 @@ class Admission(unittest.TestCase):
     def test_one_job_at_a_time_when_tight(self):
         result = decide(machine(3, pressure=TIGHT), [job(1, 1), job(2, 1)])
         self.assertEqual(ids(result.start), [1])
+        # A small one is fine if its size is known and it stays out of the reserve.
+        running = job(1, 1, state=RUNNING, now=1, measured=True)
+        self.assertEqual(ids(decide(machine(3, pressure=TIGHT), [running, job(2, 0.5, measured=True)]).start), [2])
+        self.assertEqual(decide(machine(3, pressure=TIGHT), [running, job(2, 1.5, measured=True)]).start, [])
 
     def test_a_job_alone_may_use_swap_but_only_if_swap_has_room(self):
         self.assertEqual(ids(decide(machine(3, swap_room=20), [job(1, 6)]).start), [1])

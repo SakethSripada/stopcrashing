@@ -35,14 +35,6 @@ def say(message: str) -> None:
         pass  # whoever was reading has gone; the job still matters
 
 
-def process_start(pid: int) -> str:
-    """The same start marker machine.take_sample() reports for a process."""
-    if machine.IS_MAC:
-        return " ".join(machine.output("ps", "-o", "lstart=", "-p", str(pid)).split())
-    fields = machine.read(f"/proc/{pid}/stat").rpartition(")")[2].split()
-    return fields[19] if len(fields) > 19 else ""
-
-
 def core_environment(cores: int) -> Dict[str, str]:
     settings = {name: str(cores) for name in CORE_SETTINGS if name not in os.environ}
     if "MAKEFLAGS" not in os.environ:
@@ -145,7 +137,7 @@ def _launch(argv: List[str], job: Job, store: Store, limit_cores: int, log: Opti
     finally:
         if out:
             out.close()
-    start = process_start(child.pid)
+    start = machine.process_start(child.pid)
 
     def record() -> None:
         with store.change():
