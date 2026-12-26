@@ -185,6 +185,11 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
     # Behind one long job, a different kind of job should not wait for the end of it.
     # Two at once is safe on CPU, since they only share it, and may dip into the reserve.
     long_one = running[0] if len(running) == 1 and running[0].active_seconds >= OVERLAP_AFTER else None
+    squeeze_room = headroom
+    if long_one and sample.swap_room >= NO_SWAP:
+        # By now its real size says more than a first guess does.
+        likely = long_one.mem if long_one.measured else min(long_one.mem, int(long_one.mem_peak * 1.5))
+        squeeze_room += limits.reserve + still_to_come(long_one, sample.total) - max(0, likely - long_one.mem_now)
 
     queue = sorted((j for j in jobs if j.state == QUEUED), key=lambda j: (-j.priority, j.id))
     for job in queue:
@@ -204,7 +209,7 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
         blocker = ""
         cores = min(job.cores, limits.cores)
         squeeze = (long_one is not None and long_one.key != job.key and now - job.submitted >= OVERLAP_AFTER
-                   and sample.problem in ("", "memory") and job.mem <= headroom + limits.reserve)
+                   and sample.problem in ("", "memory") and job.mem <= squeeze_room)
         if sample.problem == "disk":
             blocker = f"disk space, only {gb(sample.disk_free)} is free"
         elif job.gpu and len(gpu_users) >= limits.gpu_slots:

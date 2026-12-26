@@ -1,7 +1,7 @@
 import unittest
 
 import context  # noqa: F401
-from stopcrashing_lib.machine import CRITICAL, GB, TIGHT, Proc, Sample, family
+from stopcrashing_lib.machine import CRITICAL, GB, TIGHT, Proc, Sample, family, measure_cores
 from stopcrashing_lib.scheduler import JUMP_LIMIT, MAX_PAUSES, Limits, plan
 from stopcrashing_lib.store import DONE, FAILED, PAUSED, QUEUED, RUNNING, Job
 
@@ -125,6 +125,13 @@ class Admission(unittest.TestCase):
         self.assertEqual(ids(decide(machine(12), [render, check, third]).start), [2])
         self.assertEqual(decide(machine(1, pressure=TIGHT), [render, check]).start, [])
 
+    def test_a_long_job_that_stayed_small_does_not_hold_its_first_guess(self):
+        encode = job(1, 2, 8, RUNNING, now=0.6, mem_peak=int(0.6 * GB), active_seconds=30.0, key="encode")
+        check = job(2, 1.5, 2, submitted=NOW - 30)
+        self.assertEqual(ids(decide(machine(2.3, pressure=TIGHT), [encode, check]).start), [2])
+        # Without swap there is no cushion for being wrong.
+        self.assertEqual(decide(machine(2.3, pressure=TIGHT, swap_room=0), [encode, check]).start, [])
+
     def test_room_held_for_an_app_shrinks_to_what_it_uses(self):
         hold = job(1, 6, 0, RUNNING, now=1, app="Blender", mem_peak=GB, active_seconds=700.0)
         self.assertEqual(ids(decide(machine(6), [hold, job(2, 3)]).start), [2])
@@ -186,6 +193,13 @@ class Guard(unittest.TestCase):
 
 
 class Processes(unittest.TestCase):
+    def test_cpu_use_ignores_rounding_and_spots_reused_pids(self):
+        def proc(pid, seconds):
+            return Proc(pid, 1, pid, "", False, 0, seconds, "")
+        sample = machine(procs=[proc(1, 5468.969999), proc(2, 12.0), proc(3, 1.5)])
+        measure_cores(sample, {1: 5468.97, 2: 8.0, 3: 900.0}, NOW - 2)
+        self.assertEqual([round(sample.procs[i].cores, 2) for i in (1, 2, 3)], [0, 2, 0.75])
+
     def test_family_follows_children_and_groups_but_not_strangers(self):
         def proc(pid, ppid, pgid):
             return Proc(pid, ppid, pgid, "", False, 0, 0, "")

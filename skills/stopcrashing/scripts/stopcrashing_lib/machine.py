@@ -297,9 +297,10 @@ def measure_cores(sample: Sample, before: Dict[int, float], before_time: float) 
     """Work out how many cores each process used since an earlier reading."""
     elapsed = max(0.1, sample.time - before_time)
     for proc in sample.procs.values():
-        earlier = before.get(proc.pid, 0.0)
-        # A pid that was not there before, or was reused, started from zero.
-        used = proc.cpu_seconds - (earlier if earlier <= proc.cpu_seconds else 0.0)
+        used = proc.cpu_seconds - before.get(proc.pid, 0.0)
+        if used < -1:  # the pid was reused, so this process started from zero
+            used = proc.cpu_seconds
+        used = max(0.0, used)  # an idle process can differ by a rounding error
         proc.cores = used / elapsed
     # Readings are not perfectly simultaneous, so the sum can come out above what exists.
     excess = sum(p.cores for p in sample.procs.values()) / sample.cores
