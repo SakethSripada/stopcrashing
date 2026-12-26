@@ -43,6 +43,12 @@ class Admission(unittest.TestCase):
         result = decide(machine(10), [job(1, 8, state=RUNNING, now=8), job(2, 3)])
         self.assertEqual(ids(result.start), [2])
 
+    def test_a_new_job_on_a_guess_gets_extra_room_until_it_proves_itself(self):
+        fresh = job(1, 0.5, 1, RUNNING, now=0.2)
+        self.assertEqual(decide(machine(6), [fresh, job(2, 1, 1)]).start, [])
+        fresh.active_seconds = 10
+        self.assertEqual(ids(decide(machine(6), [fresh, job(2, 1, 1)]).start), [2])
+
     def test_small_job_passes_a_big_one_that_does_not_fit(self):
         jobs = [job(1, 6, 2, RUNNING, now=6), job(2, 9), job(3, 1, 1)]
         self.assertEqual(ids(decide(machine(6), jobs).start), [3])
@@ -113,6 +119,11 @@ class Guard(unittest.TestCase):
     def test_gives_each_pause_a_moment_to_work(self):
         jobs = [job(1, state=RUNNING), job(2, state=PAUSED, paused_by="memory")]
         self.assertEqual(decide(machine(**self.critical), jobs, guard=NOW - 1).pause, [])
+
+    def test_without_swap_all_but_the_first_job_pause_at_once(self):
+        jobs = [job(i, state=RUNNING, now=1) for i in (1, 2, 3)]
+        result = decide(machine(swap_room=0, **self.critical), jobs, guard=NOW)
+        self.assertEqual([j.id for j, _ in result.pause], [3, 2])
 
     def test_stops_the_biggest_only_after_pausing_everything_failed(self):
         jobs = [job(1, state=PAUSED, now=2, paused_by="memory"), job(2, state=PAUSED, now=5, paused_by="memory")]

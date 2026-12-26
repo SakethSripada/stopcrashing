@@ -20,13 +20,15 @@ from .machine import CRITICAL, GB, OK, Proc, Sample
 from .store import (ACTIVE, CANCELLED, DONE, LOST, PAUSED, QUEUED, RUNNING, SKIPPED, STARTING,
                     Job, Store)
 
-TICK_SECONDS = 1.0
+TICK_SECONDS = 1.0 if machine.IS_MAC else 0.5  # a reading costs 50 ms on macOS, 2 ms on Linux
 READING_SECONDS = 5.0
+PROVEN_AFTER = 5.0  # seconds a job must run before a guessed memory estimate is trusted
 MEASURED_AFTER = 20.0  # seconds before a job's real CPU use replaces its estimate
 CALM_BEFORE_RESUME = 8.0
 KILL_AFTER = 10.0
 JUMP_LIMIT = 600.0  # how long smaller jobs may keep going ahead of one that does not fit
 MAX_PAUSES = 3
+NO_SWAP = 2 * GB  # with less room than this to swap, running out is sudden
 
 
 @dataclass
@@ -67,9 +69,16 @@ def gb(size: float) -> str:
     return f"{size / GB:.1f} GB"
 
 
-def still_to_come(job: Job) -> int:
+def budget(job: Job, total: int) -> int:
+    """Memory to set aside for a job. One that has only just started on a guess gets extra."""
+    if job.measured or job.app or job.active_seconds >= PROVEN_AFTER:
+        return job.mem
+    return max(job.mem, total // 4)
+
+
+def still_to_come(job: Job, total: int) -> int:
     """Memory a job is expected to claim but has not claimed yet."""
-    return max(0, job.mem - job.mem_now)
+    return max(0, budget(job, total) - job.mem_now)
 
 
 def cores_in_use(job: Job, now: float) -> float:
@@ -101,7 +110,7 @@ def plan(sample: Sample, jobs: List[Job], limits: Limits, now: float,
                 result.waiting[job.id] = reason
         return result
 
-    spoken_for = sum(still_to_come(j) for j in active if j.paused_by != "user")
+    spoken_for = sum(still_to_come(j, sample.total) for j in active if j.paused_by != "user")
     headroom = sample.available - limits.reserve - spoken_for
 
     # Paused work goes first: it is part done and already holds memory.
@@ -135,15 +144,19 @@ def _relieve(result: Plan, sample: Sample, jobs: List[Job], running: List[Job], 
         if newest_first and since >= 15:
             result.pause.append((newest_first[0], "heat"))
         return
+    if sample.swap_room < NO_SWAP and len(newest_first) > 1:
+        # There is no cushion, so there is no time to go one by one.
+        result.pause += [(j, "memory") for j in newest_first[:-1]]
+        return
     if newest_first:
         if newest_first[0].pauses >= MAX_PAUSES:
             result.stop.append(newest_first[0])
-        elif since >= 2:
+        elif since >= 2 or sample.swap_room < NO_SWAP:
             result.pause.append((newest_first[0], "memory"))
         return
     # Everything is paused. With swap the system can move that memory out if given time.
     # Without swap, waiting frees nothing.
-    patience = 15 if sample.swap_room > 2 * GB else 3
+    patience = 3 if sample.swap_room < NO_SWAP else 15
     holders = [j for j in held if j.mem_now > 0.1 * GB]
     if holders and since >= patience:
         result.stop.append(min(holders, key=lambda j: (j.priority, -j.mem_now)))
@@ -199,7 +212,7 @@ def _admit(result: Plan, sample: Sample, jobs: List[Job], active: List[Job], run
             continue
 
         result.start.append(job)
-        headroom -= job.mem
+        headroom -= budget(job, sample.total)
         cores_free -= cores
         if job.gpu:
             gpu_users.append(job.id)
@@ -238,6 +251,8 @@ def tick(store: Store) -> Optional[Sample]:
     now = sample.time
     signals: List[Tuple[int, int]] = []
     with store.change():
+        _look_ahead(sample, store.get_meta("available"))
+        store.set_meta("available", [now, sample.available])
         store.set_meta("cpu", {"time": now, "seconds": {p.pid: round(p.cpu_seconds, 2) for p in sample.procs.values()}})
         jobs = store.open_jobs()
         _update(store, sample, jobs, now, signals)
@@ -252,6 +267,15 @@ def tick(store: Store) -> Optional[Sample]:
         except (ProcessLookupError, PermissionError):
             pass
     return sample
+
+
+def _look_ahead(sample: Sample, last: Optional[List[float]]) -> None:
+    """Without swap, act on where memory is heading. By the time it is low it can be too late."""
+    if not last or sample.swap_room >= NO_SWAP or not 0.1 < sample.time - last[0] < 5:
+        return
+    falling = max(0.0, last[1] - sample.available) / (sample.time - last[0])
+    if sample.available - falling * 1.5 < sample.total * 0.06:
+        sample.pressure = CRITICAL
 
 
 def observe(store: Store) -> Sample:
@@ -330,6 +354,10 @@ def _update(store: Store, sample: Sample, jobs: List[Job], now: float, signals: 
 def _apply(store: Store, sample: Sample, jobs: List[Job], now: float, signals: List[Tuple[int, int]]) -> None:
     if sample.level == CRITICAL:
         store.set_meta("calm_since", now)
+    # When one job outgrows its estimate, expect the same of the others like it.
+    for job in jobs:
+        if not job.app:
+            job.mem = max([job.mem] + [j.mem_peak for j in jobs if j.key == job.key])
     open_ids = {j.id for j in jobs}
     wanted: Set[int] = {i for j in jobs for i in j.after if i not in open_ids}
     finished = {i: found.state for i in wanted for found in [store.get(i)] if found}

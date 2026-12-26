@@ -15,7 +15,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from . import machine
-from .scheduler import read_config, request_stop, tick
+from .scheduler import TICK_SECONDS, read_config, request_stop, tick
 from .store import (CANCELLED, DONE, FAILED, LOST, QUEUED, RUNNING, SKIPPED, STARTING, STOPPED,
                     Job, Store)
 
@@ -89,7 +89,7 @@ def supervise(store: Store, job_id: int, argv: List[str], limit_cores: int = 0,
             continue
 
         try:
-            code = child.wait(timeout=1)
+            code = child.wait(timeout=TICK_SECONDS)
         except subprocess.TimeoutExpired:
             continue
         job = _finish(store, job_id, code)
@@ -178,11 +178,12 @@ def _finish(store: Store, job_id: int, code: int) -> Job:
                 job.state = STOPPED if job.stop_reason == "memory" else CANCELLED
             else:
                 job.state = DONE if code == 0 else FAILED
-                if code == 0 and not job.app and job.mem_peak:
-                    store.record_usage(job)
-                    for other in store.open_jobs():
-                        if other.key == job.key and other.state == QUEUED and store.learn(other):
-                            store.save(other)
+            if not job.app and job.mem_peak and (code == 0 or job.mem_peak > job.mem):
+                # A job that failed early says little, unless it already used more than expected.
+                store.record_usage(job)
+                for other in store.open_jobs():
+                    if other.key == job.key and other.id != job.id and other.state == QUEUED and store.learn(other):
+                        store.save(other)
             store.save(job)
             store.prune()
             store.wake()

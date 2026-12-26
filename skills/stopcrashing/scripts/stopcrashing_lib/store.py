@@ -36,6 +36,7 @@ class Job:
     source: str  # where that estimate came from
     asked_mem: int = 0  # what the caller asked for, if anything
     asked_cores: float = 0.0
+    measured: bool = False  # the estimate comes from earlier runs
     id: int = 0
     state: str = QUEUED
     priority: int = 0
@@ -163,6 +164,7 @@ class Store:
         # A measurement wins over a lower request, so a hopeful number cannot overfill the machine.
         job.mem = max(int(past["mem"] * 1.15), job.asked_mem)
         job.cores = job.asked_cores or past["cores"]
+        job.measured = True
         job.source = f"measured over {past['runs']} runs" if past["runs"] > 1 else "measured last time"
         return True
 
