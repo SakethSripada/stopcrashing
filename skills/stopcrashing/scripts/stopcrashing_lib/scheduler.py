@@ -338,7 +338,7 @@ def _update(store: Store, sample: Sample, jobs: List[Job], now: float, signals: 
 
         procs = members(sample, job)
         if not supervised and machine.is_gone(job.pid, job.pid_start):
-            job.state, job.ended = LOST, now
+            job.state, job.ended = CANCELLED if job.stop_reason == "cancelled" else LOST, now
             store.save(job)
             continue
         counted = procs
